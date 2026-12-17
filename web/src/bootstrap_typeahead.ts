@@ -149,6 +149,17 @@
  *
  *   This allows us to prevent the typeahead menu from being displayed
  *   when a pill is deleted using the backspace key.
+ *
+ * 19. Expose the highlighted item to assistive technology:
+ *
+ *   The menu is a listbox whose items are options, and the input's
+ *   aria-activedescendant points at the highlighted option, following
+ *   the WAI-ARIA combobox pattern. Focus stays in the input, so without
+ *   this, screen readers don't announce the highlighted item.
+ *
+ *   The listbox role goes on SimpleBar's content element, not on $menu:
+ *   SimpleBar wraps the content in a role="region" element, and options
+ *   must not have a region between them and their listbox.
  * ============================================================ */
 
 import {$} from "jquery";
@@ -196,6 +207,8 @@ const MENU_HTML = '<ul class="typeahead-menu" data-simplebar></ul>';
 const ITEM_HTML = '<li class="typeahead-item"><a class="typeahead-item-link"></a></li>';
 const MIN_LENGTH = 1;
 
+let next_menu_id = 0;
+
 export type TypeaheadInputElement =
     | {
           $element: JQuery;
@@ -242,6 +255,7 @@ export class Typeahead<ItemType extends string | object> {
     query = "";
     mouse_moved_since_typeahead = false;
     shown = false;
+    menu_id: string;
     // To trigger updater when Esc is pressed only during the stream topic typeahead in composebox.
     select_on_escape_condition: () => boolean;
     // Used to clear tooltip instances attached to typeahead container.
@@ -290,6 +304,8 @@ export class Typeahead<ItemType extends string | object> {
             $(options.non_tippy_parent_element).append(this.$container);
         }
         this.$menu = $(MENU_HTML).appendTo(this.$container);
+        this.menu_id = `typeahead-menu-${next_menu_id}`;
+        next_menu_id += 1;
         this.$footer = $(FOOTER_ELEMENT_HTML).appendTo(this.$container);
         this.source = options.source;
         this.dropup = options.dropup ?? false;
@@ -518,7 +534,30 @@ export class Typeahead<ItemType extends string | object> {
             this.$container.show();
         }
 
+        this.input_element.$element.attr("aria-controls", this.menu_id);
+        this.set_aria_expanded(true);
+        this.update_active_descendant();
         return this;
+    }
+
+    set_aria_expanded(expanded: boolean): void {
+        // aria-expanded is only valid on some roles, such as combobox;
+        // a plain textarea (the compose box) must not get it.
+        if (this.input_element.$element.attr("role") === "combobox") {
+            this.input_element.$element.attr("aria-expanded", String(expanded));
+        }
+    }
+
+    update_active_descendant(): void {
+        const $input = this.input_element.$element;
+        const $active = this.$menu.find(".active");
+        this.$menu.find("li").attr("aria-selected", "false");
+        if (this.shown && $active.length > 0) {
+            $active.attr("aria-selected", "true");
+            $input.attr("aria-activedescendant", $active.attr("id")!);
+        } else {
+            $input.removeAttr("aria-activedescendant");
+        }
     }
 
     hide(): this {
@@ -532,6 +571,9 @@ export class Typeahead<ItemType extends string | object> {
             this.instance?.destroy();
             this.instance = undefined;
         }
+
+        this.set_aria_expanded(false);
+        this.input_element.$element.removeAttr("aria-activedescendant");
 
         if (this.closeInputFieldOnHide !== undefined) {
             this.closeInputFieldOnHide();
@@ -596,8 +638,9 @@ export class Typeahead<ItemType extends string | object> {
 
     render(final_items: ItemType[], matching_items: ItemType[]): this {
         const render_item = this.item_html(this.query);
-        const $items: JQuery[] = final_items.map((item) => {
+        const $items: JQuery[] = final_items.map((item, index) => {
             const $i = $(ITEM_HTML);
+            $i.attr({id: `${this.menu_id}-option-${index}`, role: "option"});
             this.values.set(the($i), item);
             const item_html = render_item(item) ?? "";
             const $item_html = $i.find("a").html(item_html);
@@ -637,7 +680,12 @@ export class Typeahead<ItemType extends string | object> {
         // Getting scroll element ensures simplebar has processed the element
         // before we render it.
         scroll_util.get_scroll_element(this.$menu);
-        scroll_util.get_content_element(this.$menu).empty().append($items);
+        scroll_util
+            .get_content_element(this.$menu)
+            .attr({id: this.menu_id, role: "listbox"})
+            .empty()
+            .append($items);
+        this.update_active_descendant();
         return this;
     }
 
@@ -649,6 +697,7 @@ export class Typeahead<ItemType extends string | object> {
         // which can be important for e.g. letting the user press enter on
         // whatever's already in the search box.
         if (!this.requireHighlight && $active.length > 0 && $next.length === 0) {
+            this.update_active_descendant();
             return;
         }
 
@@ -657,6 +706,7 @@ export class Typeahead<ItemType extends string | object> {
         }
 
         $next.addClass("active");
+        this.update_active_descendant();
         scroll_util.scroll_element_into_container($next, this.$menu);
     }
 
@@ -668,6 +718,7 @@ export class Typeahead<ItemType extends string | object> {
         // which can be important for e.g. letting the user press enter on
         // whatever's already in the search box.
         if (!this.requireHighlight && $active.length > 0 && $prev.length === 0) {
+            this.update_active_descendant();
             return;
         }
 
@@ -676,6 +727,7 @@ export class Typeahead<ItemType extends string | object> {
         }
 
         $prev.addClass("active");
+        this.update_active_descendant();
         scroll_util.scroll_element_into_container($prev, this.$menu);
     }
 
@@ -948,6 +1000,7 @@ export class Typeahead<ItemType extends string | object> {
         }
         this.$menu.find(".active").removeClass("active");
         $(e.currentTarget).addClass("active");
+        this.update_active_descendant();
     }
 
     refreshPosition(e: JQuery.Event): void {

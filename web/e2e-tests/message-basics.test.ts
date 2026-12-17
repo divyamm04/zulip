@@ -205,6 +205,74 @@ async function search_silent_user(page: Page, str: string, item: string): Promis
     await expect_home(page);
 }
 
+async function get_search_aria_state(page: Page): Promise<{
+    expanded: string | null;
+    active_descendant: string | null;
+    selected_ids: string[];
+}> {
+    return await page.evaluate(() => {
+        const input = document.querySelector("#search_query")!;
+        const listbox_id = input.getAttribute("aria-controls");
+        const listbox =
+            listbox_id === null ? null : document.querySelector(`#${CSS.escape(listbox_id)}`);
+        const selected = listbox?.querySelectorAll("[role='option'][aria-selected='true']") ?? [];
+        return {
+            expanded: input.getAttribute("aria-expanded"),
+            active_descendant: input.getAttribute("aria-activedescendant"),
+            selected_ids: [...selected].map((option) => option.id),
+        };
+    });
+}
+
+// Checks what assistive technology sees, not just the DOM attributes:
+// the active descendant must be exposed as a selected option.
+async function get_active_descendant_ax_role(page: Page, element_id: string): Promise<string> {
+    const client = await page.createCDPSession();
+    const {root} = await client.send("DOM.getDocument");
+    const {nodeId} = await client.send("DOM.querySelector", {
+        nodeId: root.nodeId,
+        selector: `#${element_id}`,
+    });
+    const {nodes} = await client.send("Accessibility.getPartialAXTree", {
+        nodeId,
+        fetchRelatives: false,
+    });
+    await client.detach();
+    return String(nodes[0]!.role?.value);
+}
+
+async function test_search_typeahead_accessibility(page: Page): Promise<void> {
+    await page.click(".search_icon");
+    await page.waitForSelector(".navbar-search.expanded", {visible: true});
+    await common.clear_and_type(page, "#search_query", "channel:");
+    await page.waitForSelector("#searchbox_form .typeahead [role='option']", {visible: true});
+
+    let state = await get_search_aria_state(page);
+    assert.strictEqual(state.expanded, "true");
+    const first_highlighted = state.active_descendant;
+    assert.ok(first_highlighted !== null);
+    assert.deepStrictEqual(state.selected_ids, [first_highlighted]);
+    assert.strictEqual(await get_active_descendant_ax_role(page, first_highlighted), "option");
+
+    // Moving the highlight with the keyboard must move the active descendant.
+    await page.keyboard.press("ArrowDown");
+    state = await get_search_aria_state(page);
+    assert.ok(state.active_descendant !== null);
+    assert.notStrictEqual(state.active_descendant, first_highlighted);
+    assert.deepStrictEqual(state.selected_ids, [state.active_descendant]);
+
+    await page.keyboard.press("ArrowUp");
+    state = await get_search_aria_state(page);
+    assert.strictEqual(state.active_descendant, first_highlighted);
+
+    // Closing the typeahead must clear the active descendant.
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".navbar-search.expanded", {hidden: true});
+    state = await get_search_aria_state(page);
+    assert.strictEqual(state.expanded, "false");
+    assert.strictEqual(state.active_descendant, null);
+}
+
 async function search_tests(page: Page): Promise<void> {
     await search_and_check(
         page,
@@ -561,6 +629,7 @@ async function message_basic_tests(page: Page): Promise<void> {
 
     await test_navigations_from_home(page);
     await search_tests(page);
+    await test_search_typeahead_accessibility(page);
     await test_narrow_by_clicking_the_left_sidebar(page);
     await test_stream_search_filters_stream_list(page);
     await test_users_search(page);
